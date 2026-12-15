@@ -22,12 +22,17 @@ final class WorldwideSearchTests: XCTestCase {
     func testDestinationFilterStillPrioritizesClosestETAAndIgnoresStaleReports() {
         let route = Fixtures.route(Fixtures.pvg, Fixtures.hnd)
         var near = Fixtures.nearDestination(route, km: 100, gs: 250, hex: "near")
-        let far = Fixtures.nearDestination(route, km: 450, gs: 350, hex: "far")
+        var far = Fixtures.nearDestination(route, km: 450, gs: 350, hex: "far")
+        let inbound = Geo.bearing(far.point, Fixtures.hnd.point)
+        far.trackDeg = inbound
+        var outbound = far
+        outbound.hex = "outbound"
+        outbound.trackDeg = Geo.normalizeHeading(inbound + 180)
         near.trackDeg = nil
         var stale = near
         stale.positionTime = Fixtures.t0.addingTimeInterval(-1200)
         stale.hex = "old"
-        let found = Matching.candidates(from: [far, near, stale], targetMinutes: nil, destination: Fixtures.hnd,
+        let found = Matching.candidates(from: [far, near, stale, outbound], targetMinutes: nil, destination: Fixtures.hnd,
                                         now: Fixtures.t0, maxAge: 600, limit: 120)
         XCTAssertEqual(found.map(\.hex), ["near", "far"])
     }
