@@ -5,6 +5,28 @@ import XCTest
 final class StratoUITests: XCTestCase {
     private var app: XCUIApplication!
 
+    /// Render the same views used by the extension in a simulator-only host.
+    func testWidgetAndLiveActivityLayouts() {
+        for (page, name) in [("small", "90-widgets-small"), ("medium", "91-widgets-medium"), ("live", "92-live-activities")] {
+            app.launchArguments = ["-demo", "1", "-uitest", "1", "-widgetGallery", "1", "-widgetPage", page,
+                                   "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+            app.launch()
+            XCTAssertTrue(exists("gallery-\(page)", timeout: 25), "widget host did not open")
+            if page == "live" {
+                for title in ["距落地", "已暂停", "信号中断 · 推算中", "已落地"] {
+                    XCTAssertTrue(app.staticTexts[title].firstMatch.waitForExistence(timeout: 5), "missing \(title)")
+                }
+            } else {
+                for title in ["出发机场", "飞过的世界", "今日专注"] {
+                    XCTAssertTrue(app.staticTexts[title].firstMatch.waitForExistence(timeout: 5), "missing \(title)")
+                }
+                XCTAssertTrue(app.staticTexts[page == "small" ? "上一程" : "NH920"].firstMatch.exists)
+            }
+            shot(name)
+            app.terminate()
+        }
+    }
+
     override func setUp() {
         continueAfterFailure = false
         app = XCUIApplication()
@@ -15,8 +37,9 @@ final class StratoUITests: XCTestCase {
         super.tearDown()
     }
 
-    private func launch(speed: Int) {
+    private func launch(speed: Int, extraArguments: [String] = []) {
         app.launchArguments = ["-demo", "1", "-uitest", "1", "-demoSpeed", "\(speed)", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launchArguments += extraArguments
         app.launch()
     }
 
@@ -92,8 +115,24 @@ final class StratoUITests: XCTestCase {
         search.typeText(code)
     }
 
-    /// Quick takeoff inherits the home airport, supports explicit routes, and remains usable in landscape.
-    func testQuickTakeoffWindowAndLandscapeControls() {
+    /// A timed search reaches flights outside the radar, with no panning or destination filter.
+    func testGlobalDurationSearchFromHongKong() {
+        launch(speed: 1, extraArguments: ["-startLat", "22.308", "-startLon", "113.918"])
+        XCTAssertTrue(exists("quick-45", timeout: 40))
+        XCTAssertFalse(element("plane-DLH1115").exists, "European aircraft unexpectedly visible in Hong Kong")
+        tap("quick-45")
+        XCTAssertTrue(exists("match-DLH1115", timeout: 40), "45-minute search missed a flight over Europe")
+        XCTAssertEqual(element("finder-duration-label").label, "45 分钟")
+        let european = visible("match-DLH1115")
+        shot("61-global-search-from-hong-kong")
+        european.tap()
+        XCTAssertTrue(exists("boarding-pass", timeout: 15))
+        let pass = element("boarding-pass").label
+        XCTAssertTrue(pass.contains("MAD") && pass.contains("FRA"), "search opened the wrong route")
+    }
+
+    /// Rotating the phone keeps the cabin, controls and return to map in one portrait layout.
+    func testQuickTakeoffWindowAndPortraitControls() {
         launch(speed: 3)
         XCTAssertTrue(exists("home-airport", timeout: 40))
         let homeCode = element("home-airport").label.split(separator: "·").last?
@@ -145,13 +184,13 @@ final class StratoUITests: XCTestCase {
         shot("52-window-portrait")
 
         XCUIDevice.shared.orientation = .landscapeLeft
-        waitForState("flight screen did not rotate", timeout: 20) { self.app.frame.width > self.app.frame.height }
+        XCTAssertGreaterThan(app.frame.height, app.frame.width, "the cabin must stay in portrait")
         XCTAssertTrue(element("cabin-window-view").exists)
         let pause = visible("pause-button")
-        XCTAssertTrue(element("show-pass").isHittable, "pass control is not usable in landscape")
+        XCTAssertTrue(element("show-pass").isHittable, "pass control unavailable after rotation")
         let focused = element("focused-time")
         let runningTime = focused.label
-        waitForState("focus clock did not advance in landscape") { focused.label != runningTime }
+        waitForState("focus clock did not advance after rotation") { focused.label != runningTime }
 
         pause.tap()
         waitForState("pause control did not switch to resume") { pause.label.contains("继续") }
@@ -160,24 +199,35 @@ final class StratoUITests: XCTestCase {
         let mustStayPaused = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in focused.label != pausedTime }, object: nil)
         mustStayPaused.isInverted = true
         XCTAssertEqual(XCTWaiter.wait(for: [mustStayPaused], timeout: 3), .completed,
-                       "focus clock kept running while paused in landscape")
+                       "focus clock kept running while paused after rotation")
         XCTAssertNotEqual(landingTime, element("countdown").label, "landing countdown stopped with the focus clock")
         pause.tap()
         waitForState("resume control did not switch back to pause") { pause.label.contains("暂停") }
-        waitForState("focus clock did not resume in landscape") { focused.label != pausedTime }
-        shot("53-window-landscape")
+        waitForState("focus clock did not resume after rotation") { focused.label != pausedTime }
+        XCTAssertGreaterThan(app.frame.height, app.frame.width)
+        shot("53-window-portrait-locked")
 
         tap("show-pass")
         XCTAssertTrue(exists("hide-pass", timeout: 10))
-        XCTAssertTrue(element("hide-pass").isHittable, "cannot dismiss the pass in landscape")
-        shot("54-window-pass-landscape")
+        XCTAssertTrue(element("hide-pass").isHittable, "cannot dismiss the pass after rotation")
+        XCTAssertGreaterThan(app.frame.height, app.frame.width)
+        shot("54-window-pass-portrait")
         tap("hide-pass")
         waitForState("pass did not close") { !self.element("hide-pass").exists }
+        XCUIDevice.shared.orientation = .portrait
+        tap("flight-view-map")
+        waitForState("returning to the map did not restore flight controls") {
+            self.element("flight-view-map").isSelected && !self.element("cabin-window-view").exists
+                && self.element("pause-button").isHittable && self.element("end-button").isHittable
+        }
+        let returnedTime = element("countdown").label
+        waitForState("landing countdown stalled on return to map") { self.element("countdown").label != returnedTime }
+        shot("55-map-after-window")
         visible("end-button").tap()
         let discard = app.buttons["不保存，直接结束"].firstMatch
         XCTAssertTrue(discard.waitForExistence(timeout: 10))
         discard.tap()
-        XCTAssertTrue(exists("open-finder", timeout: 20), "landscape flight did not return to the radar")
+        XCTAssertTrue(exists("open-finder", timeout: 20), "flight did not return to the radar")
     }
 
     /// A preset leaves unlimited mode; destination-only search then includes both demo flights to HND.

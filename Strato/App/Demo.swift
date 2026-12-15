@@ -42,7 +42,9 @@ final class DemoWorld: @unchecked Sendable {
         Leg(callsign: "UAE302", from: "DXB", to: "PVG", minutesLeft: 187, type: "A388", typeName: "AIRBUS A-380-800", registration: "A6-EUV", hex: "896472"),
         Leg(callsign: "BAW169", from: "LHR", to: "PVG", minutesLeft: 271, type: "B789", typeName: "BOEING 787-9", registration: "G-ZBKP", hex: "407973"),
         Leg(callsign: "QFA129", from: "SYD", to: "PVG", minutesLeft: 356, type: "A332", typeName: "AIRBUS A-330-200", registration: "VH-EBG", hex: "7c1470"),
-        Leg(callsign: "DKH1253", from: "PVG", to: "KIX", minutesLeft: 71, type: "B789", typeName: "BOEING 787-9", registration: "B-20D1", hex: "781e55")
+        Leg(callsign: "DKH1253", from: "PVG", to: "KIX", minutesLeft: 71, type: "B789", typeName: "BOEING 787-9", registration: "B-20D1", hex: "781e55"),
+        // The 45-minute match is in cruise over Europe, beyond the Hong Kong radar's range.
+        Leg(callsign: "DLH1115", from: "MAD", to: "FRA", minutesLeft: 45, type: "A320", typeName: "AIRBUS A-320", registration: "D-AIUS", hex: "3c66b3")
     ]
 
     init(reference: ReferenceData, speed: Double = 1) {

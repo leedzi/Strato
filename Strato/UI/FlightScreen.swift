@@ -19,6 +19,7 @@ struct FlightScreen: View {
     @State private var perspective = FlightPerspective.map
     @State private var googleAccess = GoogleSceneAccess.shared
     @State private var showGoogle3D = false
+    @State private var mapViewport = FlightMapViewport()
 
     var body: some View {
         if let session = model.session {
@@ -30,10 +31,8 @@ struct FlightScreen: View {
         let brand = model.brand(for: s.flight)
         return GeometryReader { geometry in
             let size = geometry.size
-            let wide = size.width > 520 && size.width > size.height * 1.12
-            let sideWidth = min(370, size.width * 0.43)
             ZStack {
-                flightBackground(s, size: size, wide: wide, sideWidth: sideWidth)
+                flightBackground(s)
 
                 if perspective == .map {
                     // Keeps the top controls readable over bright imagery.
@@ -44,11 +43,7 @@ struct FlightScreen: View {
                         .allowsHitTesting(false)
                 }
 
-                if wide {
-                    wideLayout(s, brand: brand, sideWidth: sideWidth)
-                } else {
-                    portraitLayout(s, brand: brand, size: size)
-                }
+                portraitLayout(s, brand: brand, size: size)
 
                 if showPass {
                     passOverlay(s)
@@ -76,23 +71,24 @@ struct FlightScreen: View {
     }
 
     @ViewBuilder
-    private func flightBackground(_ s: FocusSession, size: CGSize, wide: Bool, sideWidth: CGFloat) -> some View {
+    private func flightBackground(_ s: FocusSession) -> some View {
         if perspective == .map {
             FlightMapView(
                 provider: model.settings.mapProvider,
-                initialCenter: s.flight.state.point,
-                initialRadiusKm: 260,
+                initialCenter: s.position(at: model.now),
+                initialRadiusKm: 40,
                 flights: [s.flight],
                 focusID: s.flight.id,
                 route: s.route,
                 trail: s.track.map { $0.point },
                 command: model.mapCommand,
                 follow: true,
-                bottomInset: wide ? 24 : 380,
+                viewport: mapViewport,
+                simulatedLanding: s.estimatedLanding,
+                bottomInset: 380,
                 clock: model.clock
             )
-            .frame(width: wide ? max(120, size.width - sideWidth - 42) : size.width)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .ignoresSafeArea()
         } else {
             LinearGradient(colors: [Palette.night, Palette.dusk, Palette.night], startPoint: .topLeading, endPoint: .bottomTrailing)
@@ -110,7 +106,7 @@ struct FlightScreen: View {
                 ScrollView {
                     VStack(spacing: 12) {
                         if perspective == .window {
-                            cabinWindow(s).frame(height: 200)
+                            cabinWindow(s).frame(height: max(220, size.height * 0.45))
                         }
                         livePanel(s, brand: brand, compact: true)
                     }
@@ -137,33 +133,6 @@ struct FlightScreen: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(.horizontal, 14)
-        .padding(.top, 6)
-        .padding(.bottom, 8)
-    }
-
-    private func wideLayout(_ s: FocusSession, brand: AirlineBrand, sideWidth: CGFloat) -> some View {
-        HStack(alignment: .top, spacing: 14) {
-            VStack(spacing: 10) {
-                topBar(s, brand: brand)
-                viewControls(s)
-                announcement(compact: perspective == .window)
-                if perspective == .window {
-                    cabinWindow(s)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    Spacer(minLength: 0)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            ScrollView {
-                livePanel(s, brand: brand, compact: perspective == .window)
-            }
-            .scrollIndicators(.hidden)
-            .frame(width: sideWidth)
-            .frame(maxHeight: .infinity)
-        }
         .padding(.horizontal, 14)
         .padding(.top, 6)
         .padding(.bottom, 8)
@@ -234,8 +203,21 @@ struct FlightScreen: View {
     private func cabinWindow(_ s: FocusSession) -> some View {
         TimelineView(.periodic(from: .now, by: 1)) { _ in
             let now = model.now
-            CabinWindowView(cabin: s.cabin, state: s.flight.state, position: s.position(at: now), date: now)
+            let position = s.position(at: now)
+            CabinWindowView(cabin: s.cabin, state: s.flight.state, position: position, date: now,
+                            fieldElevation: fieldElevation(for: s, at: position))
         }
+    }
+
+    private func fieldElevation(for session: FocusSession, at point: GeoPoint) -> Int {
+        // The simulator already measures its vertical profile from zero at both runways.
+        guard !session.flight.isSimulated else { return 0 }
+        let origin = session.route.origin
+        let destination = session.route.destination
+        let from = Geo.distanceKm(point, origin.point)
+        let to = Geo.distanceKm(point, destination.point)
+        guard min(from, to) < 65 else { return 0 }
+        return (from < to ? origin : destination).elevationFt ?? 0
     }
 
     private func livePanel(_ s: FocusSession, brand: AirlineBrand, compact: Bool) -> some View {
@@ -302,6 +284,8 @@ struct FlightScreen: View {
                         .foregroundStyle(.secondary)
                     Text(Fmt.countdown(s.remainingSeconds(at: now)))
                         .font(.system(size: compact ? 36 : 50, weight: .bold, design: .rounded).monospacedDigit())
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.70)
                         .contentTransition(.numericText(countsDown: true))
                         .accessibilityIdentifier("countdown")
                     HStack(spacing: 5) {
@@ -355,7 +339,9 @@ struct FlightScreen: View {
                 }
             }
 
-            window(sky: sky, state: state, compact: compact)
+            if perspective == .map {
+                window(sky: sky, state: state, compact: compact)
+            }
 
             controls(s)
         }

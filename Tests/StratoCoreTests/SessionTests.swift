@@ -521,6 +521,31 @@ final class StatsAndPassTests: XCTestCase {
         XCTAssertTrue(Seating.rows(for: .business).contains(Int(Seating.windowSeat(cabin: .business, seed: 99).dropLast())!))
     }
 
+    func testFlightBrandContrastOnDarkPanels() {
+        let panel: UInt32 = 0x1E3A68
+        let background = AirlineBrand.luminance(panel)
+        func chroma(_ rgb: UInt32) -> UInt32 {
+            let r = (rgb >> 16) & 0xFF, g = (rgb >> 8) & 0xFF, b = rgb & 0xFF
+            return max(r, g, b) - min(r, g, b)
+        }
+        let letters = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZ".utf8)
+        for a in letters {
+            for b in letters {
+                for c in letters {
+                    let code = String(decoding: [a, b, c], as: UTF8.self)
+                    let brand = AirlineBrand.forICAO(code)
+                    XCTAssertGreaterThanOrEqual(chroma(brand.primary), 40, code)
+                    XCTAssertGreaterThanOrEqual(chroma(brand.secondary), 25, code)
+                    let accent = brand.readableAccent(on: panel)
+                    let contrast = (AirlineBrand.luminance(accent) + 0.05) / (background + 0.05)
+                    XCTAssertGreaterThanOrEqual(contrast, 4.5, code)
+                }
+            }
+        }
+        let china = AirlineBrand.forICAO("CCA")
+        XCTAssertEqual(china.readableAccent(on: panel), china.accent)
+    }
+
     func testBrandColours() {
         XCTAssertTrue(AirlineBrand.forICAO("CCA").curated)
         let unknown = AirlineBrand.forICAO("ZZQ")

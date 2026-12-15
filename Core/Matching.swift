@@ -12,6 +12,43 @@ struct FlightMatch: Identifiable, Hashable, Sendable {
 }
 
 enum Matching {
+    /// Distribute a limited route-lookup budget across active airspace. A busy region
+    /// cannot fill a batch before other regions have had a turn. Once routes are
+    /// verified, rank() uses the actual ETA, with no geographic preference.
+    static func candidates(
+        from pool: [AircraftState], targetMinutes: Int?, destination: Airport?,
+        now: Date, maxAge: TimeInterval, limit: Int
+    ) -> [AircraftState] {
+        guard limit > 0 else { return [] }
+        var scored: [(state: AircraftState, priority: Double)] = []
+        for state in pool.shuffled() {
+            guard state.lat.isFinite, state.lon.isFinite,
+                  (-90...90).contains(state.lat), (-180...180).contains(state.lon),
+                  let score = lookupPriority(state: state, targetMinutes: targetMinutes,
+                                             destination: destination, now: now, maxAge: maxAge) else { continue }
+            scored.append((state, score))
+        }
+        scored.sort { $0.priority > $1.priority }
+        if destination != nil {
+            return scored.prefix(limit).map(\.state)
+        }
+
+        // A 30° by 30° grid has at most 72 cells, fewer than one batch.
+        var counts: [Int: Int] = [:]
+        var rounds: [[AircraftState]] = []
+        for (state, _) in scored {
+            let row = min(5, Int((state.lat + 90) / 30))
+            let column = Int((Geo.normalizeLon(state.lon) + 180) / 30)
+            let cell = row * 12 + column
+            let round = counts[cell, default: 0]
+            guard round < limit else { continue }
+            if round == rounds.count { rounds.append([]) }
+            rounds[round].append(state)
+            counts[cell] = round + 1
+        }
+        return Array(rounds.joined().prefix(limit))
+    }
+
     /// How far from the requested length a flight may land and still count as a match.
     static func tolerance(forTarget minutes: Int) -> Int {
         max(5, Int((Double(minutes) * 0.12).rounded()))

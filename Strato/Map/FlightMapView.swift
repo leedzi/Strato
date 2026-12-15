@@ -174,6 +174,13 @@ final class AirportView: MKAnnotationView {
 
 // MARK: - Map view
 
+/// Kept by the flight screen while the map is replaced by the cabin view.
+/// It deliberately stores no live MapKit view or renderer.
+@MainActor
+final class FlightMapViewport {
+    var camera: MKMapCamera?
+}
+
 struct FlightMapView: UIViewRepresentable {
     var provider: MapProvider
     /// Where the map opens.
@@ -187,6 +194,8 @@ struct FlightMapView: UIViewRepresentable {
     var trail: [GeoPoint] = []
     var command: MapCommand?
     var follow = false
+    var viewport: FlightMapViewport?
+    var simulatedLanding: Date?
     /// Extra space the UI covers at the bottom, so "centre" means the centre of what is visible.
     var bottomInset: CGFloat = 0
     var clock: @Sendable () -> Date = { Date() }
@@ -208,11 +217,17 @@ struct FlightMapView: UIViewRepresentable {
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.backgroundTapped(_:)))
         tap.delegate = context.coordinator
         map.addGestureRecognizer(tap)
-        let span = min(max(initialRadiusKm, 40), 3000) * 2000
-        map.setRegion(MKCoordinateRegion(
-            center: CLLocationCoordinate2D(latitude: initialCenter.lat, longitude: initialCenter.lon),
-            latitudinalMeters: span, longitudinalMeters: span
-        ), animated: false)
+        if follow {
+            // On return the aircraft can be far from its previous fix. Reuse only the user's
+            // zoom and orientation, opening at the current position without a fly-over.
+            context.coordinator.prepareFlightCamera(map)
+        } else {
+            let span = min(max(initialRadiusKm, 40), 3000) * 2000
+            map.setRegion(MKCoordinateRegion(
+                center: CLLocationCoordinate2D(latitude: initialCenter.lat, longitude: initialCenter.lon),
+                latitudinalMeters: span, longitudinalMeters: span
+            ), animated: false)
+        }
         context.coordinator.attach(map)
         return map
     }
@@ -231,6 +246,15 @@ struct FlightMapView: UIViewRepresentable {
         var parent: FlightMapView
         private weak var map: MKMapView?
         private var timer: Timer?
+        private var displayLink: CADisplayLink?
+        private var focusMotion = FlightDisplayMotion()
+        private var cameraMotion = FlightDisplayMotion()
+        private var motionFocusID: String?
+        private var automaticCameraChange = false
+        private var cameraCommandUntil: CFTimeInterval = 0
+        private var followResumesAt: CFTimeInterval = 0
+        private var wasVisible = false
+        private var initialCamera: MKMapCamera?
         private var planes: [String: PlaneAnnotation] = [:]
         private var airports: [AirportAnnotation] = []
         private var appliedProvider: MapProvider?
@@ -249,6 +273,19 @@ struct FlightMapView: UIViewRepresentable {
 
         init(_ parent: FlightMapView) {
             self.parent = parent
+            // The screen is already centred on the current flight. In particular, don't replay
+            // a radar fit/zoom or the boarding command as the new view lays out.
+            self.lastCommandID = parent.follow ? (parent.command?.id ?? -1) : -1
+        }
+
+        func prepareFlightCamera(_ map: MKMapView) {
+            let saved = parent.viewport?.camera
+            let center = parent.initialCenter
+            let camera = MKMapCamera(lookingAtCenter: .init(latitude: center.lat, longitude: center.lon),
+                                     fromDistance: saved?.centerCoordinateDistance ?? FlightDisplayMotion.defaultCameraDistance,
+                                     pitch: saved?.pitch ?? 32, heading: saved?.heading ?? 0)
+            initialCamera = camera
+            map.setCamera(camera, animated: false)
         }
 
         func attach(_ map: MKMapView) {
@@ -258,11 +295,34 @@ struct FlightMapView: UIViewRepresentable {
             }
             RunLoop.main.add(timer, forMode: .common)
             self.timer = timer
+            let target = DisplayLinkTarget(owner: self)
+            let link = CADisplayLink(target: target, selector: #selector(DisplayLinkTarget.frame(_:)))
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)
+            link.add(to: .main, forMode: .common)
+            link.isPaused = parent.focusID == nil
+            displayLink = link
         }
 
         func detach() {
+            saveViewport()
             timer?.invalidate()
             timer = nil
+            displayLink?.invalidate()
+            displayLink = nil
+            map?.delegate = nil
+        }
+
+        @MainActor
+        private final class DisplayLinkTarget: NSObject {
+            weak var owner: Coordinator?
+            init(owner: Coordinator) { self.owner = owner }
+            @objc func frame(_ link: CADisplayLink) { owner?.renderFrame(at: link.timestamp) }
+        }
+
+        private func saveViewport() {
+            guard initialCamera == nil, parent.viewport != nil, let map, !map.bounds.isEmpty,
+                  map.camera.centerCoordinateDistance > 0 else { return }
+            parent.viewport?.camera = map.camera.copy() as? MKMapCamera
         }
 
         private func display(_ p: GeoPoint) -> CLLocationCoordinate2D {
@@ -271,7 +331,12 @@ struct FlightMapView: UIViewRepresentable {
         }
 
         private func livePoint(_ flight: LiveFlight) -> GeoPoint {
-            let age = parent.clock().timeIntervalSince(flight.state.positionTime)
+            let now = parent.clock()
+            if flight.isSimulated, let landing = parent.simulatedLanding, let route = flight.route {
+                return SimFlight.state(route: route, landing: landing, at: now,
+                                       hex: flight.state.hex, callsign: flight.callsign).point
+            }
+            let age = now.timeIntervalSince(flight.state.positionTime)
             // Projection is only trusted for a short while; beyond that, hold the last known position.
             guard age > 0, age < 240 || flight.id == parent.focusID else { return flight.state.point }
             return FlightMath.projected(state: flight.state, route: flight.route, after: age)
@@ -283,6 +348,8 @@ struct FlightMapView: UIViewRepresentable {
             applyProvider(map)
             map.layoutMargins = UIEdgeInsets(top: 0, left: 0, bottom: parent.bottomInset, right: 0)
             syncPlanes(map)
+            displayLink?.isPaused = parent.focusID == nil
+            if parent.focusID == nil { motionFocusID = nil }
             syncRoute(map, force: false)
             applyCommand(map)
         }
@@ -372,7 +439,7 @@ struct FlightMapView: UIViewRepresentable {
                 }
                 return
             }
-            let here = livePoint(plane.flight)
+            let here = (motionFocusID == id ? focusMotion.point : nil) ?? livePoint(plane.flight)
             // Rebuild when the subject changes or the aircraft has moved enough to see.
             let key = "\(id)-\(route.origin.code)-\(route.destination.code)-\(parent.trail.count)-\(Int(here.lat * 20))-\(Int(here.lon * 20))-\(gcj)"
             guard force || key != routeKey else { return }
@@ -411,9 +478,13 @@ struct FlightMapView: UIViewRepresentable {
         private func applyCommand(_ map: MKMapView) {
             guard let command = parent.command, command.id != lastCommandID else { return }
             lastCommandID = command.id
+            initialCamera = nil
+            cameraCommandUntil = CACurrentMediaTime() + (map.window == nil ? 0 : 0.8)
             switch command.kind {
             case .center(let point, let distance):
-                let camera = MKMapCamera(lookingAtCenter: display(point), fromDistance: distance, pitch: 0, heading: 0)
+                let zoom = parent.follow ? min(distance, FlightDisplayMotion.defaultCameraDistance) : distance
+                let camera = MKMapCamera(lookingAtCenter: display(point), fromDistance: zoom,
+                                         pitch: parent.follow ? 32 : 0, heading: 0)
                 map.setCamera(camera, animated: map.window != nil)
             case .fit(let points):
                 guard let rect = Self.mapRect(around: points.map { ChinaRegion.displayPoint($0, gcjActive: gcj) }) else { return }
@@ -437,13 +508,78 @@ struct FlightMapView: UIViewRepresentable {
             return rect.insetBy(dx: -rect.size.width * 0.08, dy: -rect.size.height * 0.08)
         }
 
+        // MARK: Display motion
+
+        /// Live positions are projected every frame. Feed corrections ease into that moving target,
+        /// rather than letting the plane drift across the screen and recentering in visible jumps.
+        private func renderFrame(at timestamp: CFTimeInterval) {
+            guard let map, map.window != nil, UIApplication.shared.applicationState == .active else {
+                wasVisible = false
+                return
+            }
+            guard let id = parent.focusID, let plane = planes[id], !map.bounds.isEmpty else { return }
+            // MapKit can adjust a camera applied to the zero-sized view in makeUIView.
+            if let initialCamera {
+                self.initialCamera = nil
+                automaticCameraChange = true
+                map.setCamera(initialCamera, animated: false)
+                automaticCameraChange = false
+            }
+            let target = livePoint(plane.flight)
+            let firstFrame = motionFocusID != id || !wasVisible
+            if firstFrame {
+                motionFocusID = id
+                focusMotion.reset(to: target, at: timestamp)
+            }
+            wasVisible = true
+            let point = focusMotion.advance(toward: target, at: timestamp)
+            let coordinate = display(point)
+            if coordinate.latitude != plane.coordinate.latitude || coordinate.longitude != plane.coordinate.longitude {
+                plane.coordinate = coordinate
+            }
+
+            guard parent.follow else { return }
+            if gestureInProgress(map) { followResumesAt = timestamp + 4 }
+            guard !userIsMoving, timestamp >= followResumesAt, timestamp >= cameraCommandUntil else {
+                let current = map.camera.centerCoordinate
+                cameraMotion.reset(to: GeoPoint(current.latitude, current.longitude), at: timestamp)
+                return
+            }
+            let visible = map.bounds.inset(by: map.layoutMargins)
+            guard visible.width > 0, visible.height > 0 else { return }
+            // Translate the map so the aircraft lies under the visible area's midpoint.
+            // Convert the anchor, not the aircraft: after panning the plane may be off screen.
+            let anchor = map.convert(CGPoint(x: visible.midX, y: visible.midY), toCoordinateFrom: map)
+            let camera = map.camera
+            guard CLLocationCoordinate2DIsValid(anchor), camera.centerCoordinateDistance > 0 else { return }
+            let anchorPoint = MKMapPoint(anchor)
+            let cameraPoint = MKMapPoint(camera.centerCoordinate)
+            let subject = MKMapPoint(coordinate)
+            let world = MKMapSize.world
+            let x = (subject.x + cameraPoint.x - anchorPoint.x).truncatingRemainder(dividingBy: world.width)
+            let y = min(max(subject.y + cameraPoint.y - anchorPoint.y, 0), world.height)
+            let center = MKMapPoint(x: x < 0 ? x + world.width : x, y: y).coordinate
+            guard CLLocationCoordinate2DIsValid(center) else { return }
+            let goal = GeoPoint(center.latitude, center.longitude)
+            if firstFrame { cameraMotion.reset(to: goal, at: timestamp) }
+            let next = cameraMotion.advance(toward: goal, at: timestamp, response: 0.3)
+            let current = camera.centerCoordinate
+            guard Geo.distanceKm(GeoPoint(current.latitude, current.longitude), next) > 0.00005 else { return }
+            let nextCamera = MKMapCamera(lookingAtCenter: .init(latitude: next.lat, longitude: next.lon),
+                                         fromDistance: camera.centerCoordinateDistance,
+                                         pitch: camera.pitch, heading: camera.heading)
+            automaticCameraChange = true
+            map.setCamera(nextCamera, animated: false)
+            automaticCameraChange = false
+        }
+
         // MARK: Once a second
 
         private func tick() {
-            guard let map, map.window != nil else { return }
+            guard let map, map.window != nil, UIApplication.shared.applicationState == .active else { return }
             let heading = map.camera.heading
             UIView.animate(withDuration: 1, delay: 0, options: [.curveLinear, .allowUserInteraction, .beginFromCurrentState]) {
-                for a in self.planes.values where !a.flight.state.onGround {
+                for a in self.planes.values where !a.isFocus && !a.flight.state.onGround {
                     a.coordinate = self.display(self.livePoint(a.flight))
                 }
             }
@@ -451,15 +587,7 @@ struct FlightMapView: UIViewRepresentable {
                 (map.view(for: a) as? PlaneView)?.apply(a, mapHeading: heading)
             }
             syncRoute(map, force: false)
-            if parent.follow, !userIsMoving, let id = parent.focusID, let a = planes[id] {
-                let centre = map.convert(a.coordinate, toPointTo: map)
-                let visible = map.bounds.inset(by: map.layoutMargins)
-                let target = CGPoint(x: visible.midX, y: visible.midY)
-                let drift = hypot(centre.x - target.x, centre.y - target.y)
-                if drift > min(visible.width, visible.height) * 0.12 {
-                    map.setCenter(a.coordinate, animated: true)
-                }
-            }
+            saveViewport()
         }
 
         // MARK: Delegate
@@ -509,16 +637,25 @@ struct FlightMapView: UIViewRepresentable {
             parent.onSelect(a.flight.id)
         }
 
+        private func gestureInProgress(_ map: MKMapView) -> Bool {
+            let recognizers = (map.gestureRecognizers ?? []) + (map.subviews.first?.gestureRecognizers ?? [])
+            return recognizers.contains { $0.state == .began || $0.state == .changed }
+        }
+
         func mapView(_ mapView: MKMapView, regionWillChangeAnimated animated: Bool) {
-            let recognizers = mapView.subviews.first?.gestureRecognizers ?? []
-            if recognizers.contains(where: { $0.state == .began || $0.state == .changed || $0.state == .ended }) {
+            guard !automaticCameraChange else { return }
+            if gestureInProgress(mapView) {
                 userIsMoving = true
+                followResumesAt = CACurrentMediaTime() + 4
             }
         }
 
         func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) {
+            guard !automaticCameraChange else { return }
             let byUser = userIsMoving
             userIsMoving = false
+            if byUser { followResumesAt = CACurrentMediaTime() + 4 }
+            saveViewport()
             applyProvider(mapView)
             syncRoute(mapView, force: false)
             let heading = mapView.camera.heading

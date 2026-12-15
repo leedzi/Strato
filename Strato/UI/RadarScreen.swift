@@ -127,6 +127,7 @@ struct RadarScreen: View {
                     .autocorrectionDisabled()
                     .submitLabel(.search)
                     .focused($searching)
+                    .onChange(of: query) { _, _ in model.cancelLookup() }
                     .onSubmit {
                         let text = query.trimmingCharacters(in: .whitespaces)
                         if !text.isEmpty { model.lookUp(flightNumber: text) }
@@ -134,10 +135,11 @@ struct RadarScreen: View {
                     .accessibilityIdentifier("flight-search")
                 if model.isLookingUp {
                     ProgressView().controlSize(.small)
-                } else if !query.isEmpty {
+                }
+                if !query.isEmpty {
                     Button {
                         query = ""
-                        model.lookupNote = nil
+                        model.cancelLookup()
                     } label: {
                         Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
                     }
@@ -213,6 +215,7 @@ struct RadarScreen: View {
                 HStack(spacing: 8) {
                     ForEach(quickDurations, id: \.self) { minutes in
                         Button {
+                            model.finder.nearbyOnly = false
                             model.finder.targetMinutes = minutes
                             model.finder.isUnlimited = false
                             model.finder.destination = nil
@@ -227,6 +230,8 @@ struct RadarScreen: View {
                 }
             }
             Button {
+                model.resetFinderResults()
+                model.finder.nearbyOnly = false
                 model.finder.targetMinutes = model.settings.finderMinutes
                 model.finder.isUnlimited = model.settings.finderUnlimited
                 model.boarding = nil

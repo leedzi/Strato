@@ -216,8 +216,12 @@ actor ADSBClient {
         let cs = Callsign.clean(callsign)
         guard Callsign.isSafeForURL(cs) else { return [] }
         for source in order(preferred: nil) {
+            guard !Task.isCancelled else { return [] }
             guard let url = callsignURL(source, cs) else { continue }
-            if let list = await fetch(source, url, timeout: 10) { return list }
+            if let list = await fetch(source, url, timeout: 10) {
+                let matches = list.filter { $0.callsign == cs }
+                if !matches.isEmpty { return matches }
+            }
         }
         return []
     }
@@ -251,9 +255,12 @@ actor OpenSkyClient {
     func snapshot(maxAge: TimeInterval) async -> [AircraftState]? {
         if let at = cachedAt, Date().timeIntervalSince(at) <= maxAge, !cached.isEmpty { return cached }
         if let blocked = blockedUntil, blocked > Date() {
-            return cached.isEmpty ? nil : cached
+            return nil
         }
-        if let running = inFlight { return await running.value }
+        if let running = inFlight {
+            guard let result = await running.value, result.count >= minimumCount else { return nil }
+            return result
+        }
         let task = Task<[AircraftState]?, Never> { [http, clock] in
             guard let url = URL(string: "https://opensky-network.org/api/states/all?extended=1") else { return nil }
             do {
@@ -282,7 +289,7 @@ actor OpenSkyClient {
         health.consecutiveFailures += 1
         // An empty list here means "rate limited"; either way, do not hammer.
         blockedUntil = Date().addingTimeInterval(fresh?.isEmpty == true ? 600 : 60)
-        return cached.isEmpty ? nil : cached
+        return nil
     }
 }
 

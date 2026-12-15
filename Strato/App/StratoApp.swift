@@ -23,10 +23,20 @@ struct StratoApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView()
-                .environment(model)
-                .preferredColorScheme(.dark)
-                .tint(Palette.sky)
+            Group {
+                #if DEBUG && targetEnvironment(simulator)
+                if UserDefaults.standard.bool(forKey: "widgetGallery") {
+                    StratoWidgetGallery()
+                } else {
+                    RootView()
+                }
+                #else
+                RootView()
+                #endif
+            }
+            .environment(model)
+            .preferredColorScheme(.dark)
+            .tint(Palette.sky)
         }
         .onChange(of: scenePhase) { _, phase in
             switch phase {

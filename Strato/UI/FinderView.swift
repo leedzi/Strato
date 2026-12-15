@@ -86,6 +86,9 @@ struct FinderView: View {
         .onChange(of: customOrigin?.id) { _, id in
             if id == customDestination?.id { customDestination = nearbyDestinations.first }
         }
+        .onChange(of: model.finder.nearbyOnly) { _, _ in model.resetFinderResults() }
+        .onChange(of: model.finder.matchingMinutes) { _, _ in model.resetFinderResults() }
+        .onChange(of: model.finder.destination) { _, _ in model.resetFinderResults() }
     }
 
     // MARK: Duration
@@ -146,7 +149,15 @@ struct FinderView: View {
     // MARK: Live
 
     private var liveSection: some View {
-        VStack(spacing: 14) {
+        @Bindable var model = model
+        return VStack(spacing: 12) {
+            Picker("搜索范围", selection: $model.finder.nearbyOnly) {
+                Label("全球", systemImage: "globe").tag(false)
+                Label("雷达附近", systemImage: "scope").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .accessibilityIdentifier("finder-scope")
+
             Button {
                 picking = .liveDestination
             } label: {
@@ -186,6 +197,13 @@ struct FinderView: View {
             .buttonStyle(.glassProminent)
             .accessibilityIdentifier("search-flights")
 
+            if model.finder.regionalFallback {
+                Label(model.finder.destination == nil ? "仅覆盖部分繁忙空域" : "仅覆盖目的地周边空域",
+                      systemImage: "globe")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
             if let note = model.finder.note {
                 Label(note, systemImage: "info.circle")
                     .font(.footnote)
@@ -223,7 +241,9 @@ struct FinderView: View {
     private var searchingText: String {
         switch model.finder.phase {
         case .resolving(let done, let total): return "正在核对航线 \(done)/\(total) · 点按停止"
-        default: return "正在接收全球航班…"
+        default:
+            if model.finder.nearbyOnly { return "正在接收附近航班…" }
+            return model.finder.regionalFallback ? "正在接收分区航班…" : "正在接收全球航班…"
         }
     }
 

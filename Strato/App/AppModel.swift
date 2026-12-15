@@ -23,6 +23,8 @@ struct FinderState {
     var phase: Phase = .idle
     var targetMinutes = 60
     var isUnlimited = false
+    var regionalFallback = false
+    var nearbyOnly = false
     var matchingMinutes: Int? { isUnlimited ? nil : targetMinutes }
     var destination: Airport?
     var results: [FlightMatch] = []
@@ -116,6 +118,8 @@ final class AppModel {
     @ObservationIgnored private var routeTask: Task<Void, Never>?
     @ObservationIgnored private var radarLoop: Task<Void, Never>?
     @ObservationIgnored private var finderTask: Task<Void, Never>?
+    @ObservationIgnored private var lookupTask: Task<Void, Never>?
+    @ObservationIgnored private var searchID = UUID()
     @ObservationIgnored private var sessionLoop: Task<Void, Never>?
     @ObservationIgnored private var announcementTask: Task<Void, Never>?
     @ObservationIgnored private var isPolling = false
@@ -471,7 +475,7 @@ final class AppModel {
         if changed { focusPhoto = nil }
         Haptics.tap()
         if moveMap {
-            command(.center(flight.state.point, distanceMeters: 900_000))
+            command(.center(flight.state.point, distanceMeters: 170_000))
         }
         if flight.route == nil, flight.state.hasAirlineCallsign {
             Task { [weak self, routes] in
@@ -518,6 +522,7 @@ final class AppModel {
     // MARK: Finding a flight by number
 
     func lookUp(flightNumber text: String) {
+        cancelLookup()
         let candidates = reference.callsignCandidates(forFlightNumber: text)
         guard !candidates.isEmpty else {
             lookupNote = "没认出这个航班号，试试 CA1831 或 CCA1831 这样的写法"
@@ -525,19 +530,38 @@ final class AppModel {
         }
         isLookingUp = true
         lookupNote = nil
-        Task { [weak self, adsb, routes] in
-            defer { self?.isLookingUp = false }
+        let useSnapshot = settings.useGlobalSnapshot
+        lookupTask = Task { [weak self, adsb, opensky] in
+            defer { if !Task.isCancelled { self?.isLookingUp = false } }
+            var found: AircraftState?
             for callsign in candidates {
                 let hits = await adsb.aircraft(callsign: callsign)
-                guard let state = hits.first(where: { $0.callsign == callsign }) else { continue }
-                let route = await routes.route(for: state)
-                guard let self else { return }
-                self.setFocus(LiveFlight(state: state, route: route), moveMap: true)
-                self.lookupNote = nil
-                return
+                guard !Task.isCancelled else { return }
+                if let hit = hits.first(where: { !$0.onGround }) ?? hits.first {
+                    found = hit
+                    break
+                }
             }
-            self?.lookupNote = "\(text.uppercased()) 现在不在接收范围内，可能还没起飞或已经落地"
+            if found == nil, useSnapshot, let snapshot = await opensky.snapshot(maxAge: 120) {
+                let now = self?.clock() ?? Date()
+                found = snapshot.first {
+                    candidates.contains($0.callsign) && !$0.onGround && now.timeIntervalSince($0.positionTime) < 180
+                }
+            }
+            guard !Task.isCancelled, let self, self.session == nil else { return }
+            if let state = found {
+                // Route details can arrive after the map has moved to the aircraft.
+                self.setFocus(LiveFlight(state: state, route: nil), moveMap: true)
+            } else {
+                self.lookupNote = "暂时没有收到 \(text.uppercased()) 的实时位置"
+            }
         }
+    }
+
+    func cancelLookup() {
+        lookupTask?.cancel()
+        isLookingUp = false
+        lookupNote = nil
     }
 
     // MARK: Finder
@@ -549,11 +573,14 @@ final class AppModel {
         GeoPoint(28.6, 77.1), GeoPoint(25.3, 55.4), GeoPoint(41.3, 28.7), GeoPoint(50.0, 8.6),
         GeoPoint(51.5, -0.5), GeoPoint(49.0, 2.5), GeoPoint(40.5, -3.6), GeoPoint(40.6, -73.8),
         GeoPoint(42.0, -87.9), GeoPoint(33.6, -84.4), GeoPoint(32.9, -97.0), GeoPoint(34.0, -118.4),
-        GeoPoint(-33.9, 151.2)
+        GeoPoint(-33.9, 151.2), GeoPoint(-23.4, -46.5), GeoPoint(19.4, -99.1),
+        GeoPoint(-26.1, 28.2), GeoPoint(30.1, 31.4)
     ]
 
     func findFlights() {
+        cancelLookup()
         finderTask?.cancel()
+        searchID = UUID()
         settings.finderMinutes = finder.targetMinutes
         settings.finderUnlimited = finder.isUnlimited
         finderTask = Task { [weak self] in await self?.runFinder() }
@@ -561,12 +588,27 @@ final class AppModel {
 
     func cancelFinder() {
         finderTask?.cancel()
+        searchID = UUID()
         if finder.isSearching { finder.phase = finder.results.isEmpty ? .idle : .finished }
     }
 
+    func resetFinderResults() {
+        cancelFinder()
+        finder.phase = .idle
+        finder.results = []
+        finder.regionalFallback = false
+        finder.relaxed = false
+        finder.note = nil
+        finder.scanned = 0
+    }
+
     private func runFinder() async {
+        guard !Task.isCancelled else { return }
+        let id = searchID
         let target = finder.matchingMinutes
         let destination = finder.destination
+        let nearby = finder.nearbyOnly
+        finder.regionalFallback = false
         finder.phase = .snapshot
         finder.results = []
         finder.relaxed = false
@@ -576,48 +618,48 @@ final class AppModel {
         // 1. Everything in the air, in one request if possible.
         var pool: [AircraftState] = []
         var maxAge: TimeInterval = 180
-        if settings.useGlobalSnapshot, let snapshot = await opensky.snapshot(maxAge: 120) {
-            pool = snapshot
-            maxAge = 600
+        if nearby {
+            let center = radarCenter
+            let radius = min(radarRadiusKm, Double(ADSBClient.maxRadiusNM) * Geo.kmPerNM)
+            let data = await adsb.aircraft(near: center, radiusNM: Int(ceil(radius / Geo.kmPerNM)))
+            guard !Task.isCancelled else { return }
+            pool = (data ?? flights.map(\.state)).filter { Geo.distanceKm($0.point, center) <= radius }
+        } else if settings.useGlobalSnapshot, let snapshot = await opensky.snapshot(maxAge: 120) {
+            guard !Task.isCancelled else { return }
+            let now = clock()
+            pool = snapshot.filter { now.timeIntervalSince($0.positionTime) < 600 }
+            if !pool.isEmpty { maxAge = 600 }
         }
         if Task.isCancelled { return }
-        if pool.isEmpty {
+        if !nearby && pool.isEmpty {
+            finder.regionalFallback = true
             // Fall back to sweeping busy airspace, or the approaches to the chosen airport.
             var centres = Self.hubs
             if let d = destination {
                 centres = [d.point] + [45.0, 135, 225, 315].map { Geo.destination(from: d.point, bearing: $0, distanceKm: 620) }
-            } else {
-                centres.insert(radarCenter, at: 0)
             }
             var seen = Set<String>()
             for c in centres {
                 if Task.isCancelled { return }
                 if let list = await adsb.aircraft(near: c, radiusNM: ADSBClient.maxRadiusNM) {
+                    guard !Task.isCancelled else { return }
                     for s in list where seen.insert(s.hex).inserted { pool.append(s) }
                     finder.scanned = pool.count
                 }
             }
         }
+        guard !Task.isCancelled else { return }
         finder.scanned = pool.count
         guard !pool.isEmpty else {
             finder.phase = .finished
-            finder.note = "现在连不上实时航班数据，检查一下网络再试"
+            finder.note = nearby ? "雷达附近暂时没有收到航班，试试全球搜索" : "现在连不上实时航班数据，检查一下网络再试"
             return
         }
 
-        // 2. Spend route lookups on the aircraft most likely to fit, nearby ones first.
-        let now = clock()
-        let home = radarCenter
-        var scored: [(AircraftState, Double)] = []
-        for s in pool.shuffled() {
-            guard var p = Matching.lookupPriority(state: s, targetMinutes: target, destination: destination, now: now, maxAge: maxAge) else { continue }
-            if destination == nil, Geo.distanceKm(s.point, home) < 4500 { p += 25 }
-            scored.append((s, p))
-        }
-        scored.sort { $0.1 > $1.1 }
-        let candidates = scored.map { $0.0 }
         let batchSize = 120
         let maxLookups = destination == nil ? 480 : 240
+        let candidates = Matching.candidates(from: pool, targetMinutes: target, destination: destination,
+                                             now: clock(), maxAge: maxAge, limit: maxLookups)
 
         var resolved: [LiveFlight] = []
         var offset = 0
@@ -631,7 +673,7 @@ final class AppModel {
                 let done = counter.increment()
                 if done % 6 == 0 {
                     Task { @MainActor in
-                        guard let self, self.finder.isSearching else { return }
+                        guard let self, self.searchID == id, self.finder.isSearching else { return }
                         self.finder.phase = .resolving(done: base + done, total: total)
                     }
                 }
@@ -673,6 +715,7 @@ final class AppModel {
             let updated = LiveFlight(state: fresh, route: route)
             flights[i] = updated
         }
+        guard !Task.isCancelled else { return }
         finder.results = Array(Matching.rank(flights: flights, targetMinutes: target, destination: destination,
                                              now: clock(), strict: !finder.relaxed, maxAge: maxAge).prefix(30))
     }
@@ -752,7 +795,7 @@ final class AppModel {
         syncNotification()
         publishSnapshot()
         startSessionLoop()
-        command(.center(flight.state.point, distanceMeters: 520_000))
+        command(.center(flight.state.point, distanceMeters: FlightDisplayMotion.defaultCameraDistance))
     }
 
     // MARK: Session loop

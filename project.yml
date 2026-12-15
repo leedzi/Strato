@@ -9,8 +9,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "3.1.0"
-    CURRENT_PROJECT_VERSION: "3"
+    MARKETING_VERSION: "3.1.1"
+    CURRENT_PROJECT_VERSION: "4"
     TARGETED_DEVICE_FAMILY: "1,2"
     IPHONEOS_DEPLOYMENT_TARGET: "26.0"
     SUPPORTS_MACCATALYST: NO
@@ -31,7 +31,12 @@ targets:
       - path: Strato
       - path: Shared
       - path: Core
+      - path: StratoWidget/HomeWidgets.swift
+      - path: StratoWidget/StratoWidget.swift
     settings:
+      configs:
+        Debug:
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) DEBUG"
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.strato.focus
         INFOPLIST_FILE: Strato/Resources/Info.plist
@@ -53,6 +58,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.strato.focus.widget
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) STRATO_WIDGET_EXTENSION"
         INFOPLIST_FILE: StratoWidget/Info.plist
         SKIP_INSTALL: YES
         LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks"

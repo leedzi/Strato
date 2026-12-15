@@ -24,7 +24,8 @@ enum Palette {
     /// Deep stratosphere blues used behind content.
     static let night = Color(rgb: 0x060B18)
     static let dusk = Color(rgb: 0x101C36)
-    static let horizon = Color(rgb: 0x1E3A68)
+    static let horizonRGB: UInt32 = 0x1E3A68
+    static let horizon = Color(rgb: horizonRGB)
 
     /// Boarding pass paper.
     static let paper = Color(rgb: 0xF6F2E8)
@@ -40,7 +41,7 @@ enum Palette {
 extension AirlineBrand {
     var primaryColor: Color { Color(rgb: primary) }
     var secondaryColor: Color { Color(rgb: secondary) }
-    var accentColor: Color { Color(rgb: accent) }
+    var accentColor: Color { Color(rgb: readableAccent(on: Palette.horizonRGB)) }
     /// Text colour that reads on the primary colour.
     var onPrimary: Color { prefersLightText ? .white : Color(rgb: 0x14161C) }
 }
