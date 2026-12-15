@@ -209,6 +209,9 @@ final class StratoUITests: XCTestCase {
         XCTAssertFalse(element("flight-view-map").isSelected)
         XCTAssertTrue(app.staticTexts["距落地"].firstMatch.exists, "boarding did not follow the landing time")
         XCTAssertFalse(element("flight-google3d-button").exists, "Google scene appeared without configuration")
+        waitForState("satellite tiles did not load or offer retry", timeout: 35) {
+            self.element("cabin-window-view").value as? String == "卫星地景" || self.element("cabin-retry").isHittable
+        }
         shot("52-window-portrait")
 
         XCUIDevice.shared.orientation = .landscapeLeft
@@ -562,6 +565,12 @@ final class StratoUITests: XCTestCase {
         XCTAssertTrue(exists("pause-button", timeout: 20), "flight screen did not appear")
         sleep(4)
         shot("32-custom-in-flight")
+        tap("flight-view-window")
+        XCTAssertTrue(exists("cabin-window-view"))
+        waitForState("custom flight has neither imagery nor a retry button", timeout: 35) {
+            self.element("cabin-window-view").value as? String == "卫星地景" || self.element("cabin-retry").isHittable
+        }
+        shot("33-custom-window")
         tap("end-button")
         let discard = app.buttons["不保存，直接结束"].firstMatch
         XCTAssertTrue(discard.waitForExistence(timeout: 10))

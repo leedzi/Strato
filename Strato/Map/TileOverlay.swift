@@ -1,3 +1,4 @@
+import ImageIO
 import MapKit
 import UIKit
 
@@ -20,6 +21,8 @@ final class SatelliteTileOverlay: MKTileOverlay {
 
     let provider: MapProvider
     let zone: Zone
+    let imageryOnly: Bool
+    private let onImageryResult: (@Sendable (Bool) -> Void)?
 
     private static let session: URLSession = {
         let config = URLSessionConfiguration.default
@@ -66,10 +69,14 @@ final class SatelliteTileOverlay: MKTileOverlay {
     }
 
     private static let health = Health()
+    private static let imageryHealth = Health()
 
-    init(provider: MapProvider, zone: Zone) {
+    init(provider: MapProvider, zone: Zone, imageryOnly: Bool = false,
+         onImageryResult: (@Sendable (Bool) -> Void)? = nil) {
         self.provider = provider
         self.zone = zone
+        self.imageryOnly = imageryOnly
+        self.onImageryResult = onImageryResult
         super.init(urlTemplate: nil)
         canReplaceMapContent = true
         tileSize = CGSize(width: 256, height: 256)
@@ -93,45 +100,67 @@ final class SatelliteTileOverlay: MKTileOverlay {
         primary == .gaode ? [.gaode, .esri] : [.google, .esri]
     }
 
-    static func url(_ source: Source, _ path: MKTileOverlayPath) -> URL? {
+    static func url(_ source: Source, _ path: MKTileOverlayPath, imageryOnly: Bool = false) -> URL? {
         let x = path.x, y = path.y, z = path.z
         switch source {
         case .gaode:
             return URL(string: "https://webst0\((x + y) % 4 + 1).is.autonavi.com/appmaptile?style=6&x=\(x)&y=\(y)&z=\(z)")
         case .google:
-            // "y" is imagery with place names; ask for them in Chinese.
-            return URL(string: "https://mt\((x + y) % 4).google.com/vt/lyrs=y&hl=zh-CN&x=\(x)&y=\(y)&z=\(z)")
+            let layer = imageryOnly ? "s" : "y&hl=zh-CN"
+            return URL(string: "https://mt\((x + y) % 4).google.com/vt/lyrs=\(layer)&x=\(x)&y=\(y)&z=\(z)")
         case .esri:
             return URL(string: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/\(z)/\(y)/\(x)")
         }
     }
 
     override func loadTile(at path: MKTileOverlayPath, result: @escaping (Data?, Error?) -> Void) {
+        let health = imageryOnly ? Self.imageryHealth : Self.health
         var sources = order
-        let healthy = sources.filter { !Self.health.isDown($0) }
-        if !healthy.isEmpty { sources = healthy }
-        attempt(sources, path, result)
+        let healthy = sources.filter { !health.isDown($0) }
+        if imageryOnly {
+            sources = healthy + sources.filter { !healthy.contains($0) }
+        } else if !healthy.isEmpty {
+            sources = healthy
+        }
+        // One callback per tile, after any fallback attempts, on the completion queue.
+        let report = onImageryResult
+        Self.attempt(sources, path, imageryOnly: imageryOnly, health: health) { data, error in
+            result(data, error)
+            report?(data != nil)
+        }
     }
 
-    private func attempt(_ sources: [Source], _ path: MKTileOverlayPath, _ result: @escaping (Data?, Error?) -> Void) {
-        guard let source = sources.first, let url = Self.url(source, path) else {
+    private static func decodesImage(_ data: Data) -> Bool {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              CGImageSourceGetCount(source) > 0 else { return false }
+        let options = [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
+        return CGImageSourceCreateImageAtIndex(source, 0, options) != nil
+            && CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete
+    }
+
+    private static func attempt(_ sources: [Source], _ path: MKTileOverlayPath, imageryOnly: Bool,
+                                health: Health, result: @escaping (Data?, Error?) -> Void) {
+        guard let source = sources.first else {
             result(nil, URLError(.cannotLoadFromNetwork))
             return
         }
-        Self.session.dataTask(with: url) { [weak self] data, response, error in
+        guard let url = Self.url(source, path, imageryOnly: imageryOnly) else {
+            attempt(Array(sources.dropFirst()), path, imageryOnly: imageryOnly, health: health, result: result)
+            return
+        }
+        Self.session.dataTask(with: url) { data, response, _ in
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            if let data, status == 200, data.count > 200 {
-                Self.health.report(source, ok: true)
+            if let data, status == 200, (imageryOnly ? Self.decodesImage(data) : data.count > 200) {
+                health.report(source, ok: true)
                 result(data, nil)
                 return
             }
-            // A 404 just means "no imagery at this zoom here", which is not the server being down.
-            if status != 404 { Self.health.report(source, ok: false) }
-            guard let self else {
-                result(nil, error)
-                return
+            if imageryOnly && status == 200 {
+                Self.session.configuration.urlCache?.removeCachedResponse(for: URLRequest(url: url))
             }
-            self.attempt(Array(sources.dropFirst()), path, result)
+            // A 404 just means "no imagery at this zoom here", which is not the server being down.
+            if status != 404 { health.report(source, ok: false) }
+            Self.attempt(Array(sources.dropFirst()), path, imageryOnly: imageryOnly, health: health, result: result)
         }.resume()
     }
 }

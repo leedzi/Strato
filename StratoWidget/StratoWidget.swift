@@ -216,7 +216,7 @@ private struct FlightDetails: View {
     let state: FlightState
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 7) {
             if !state.landed {
                 Text("FL\(state.altitudeFt / 100)")
                 Text("\(state.groundSpeedKt) kt")
@@ -232,10 +232,11 @@ private struct FlightDetails: View {
                 Text(state.landed ? "专注 \(minutes) 分钟" : "专注暂停 · \(minutes) 分")
             } else if let start = state.focusStartedAt {
                 HStack(spacing: 4) {
-                    Text("已专注")
+                    Text("已专注").fixedSize(horizontal: true, vertical: false)
                     Text(timerInterval: start...max(start.addingTimeInterval(1), state.plannedEnd), countsDown: false)
                         .frame(width: 55, alignment: .trailing).multilineTextAlignment(.trailing)
                 }
+                .fixedSize(horizontal: true, vertical: false)
             }
         }
         .font(.system(size: 11, weight: .medium).monospacedDigit())

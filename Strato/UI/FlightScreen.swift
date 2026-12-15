@@ -204,7 +204,7 @@ struct FlightScreen: View {
         TimelineView(.periodic(from: .now, by: 1)) { _ in
             let now = model.now
             let position = s.position(at: now)
-            CabinWindowView(cabin: s.cabin, state: s.flight.state, position: position, date: now,
+            CabinWindowView(session: s, provider: model.settings.mapProvider, clock: model.clock,
                             fieldElevation: fieldElevation(for: s, at: position))
         }
     }
