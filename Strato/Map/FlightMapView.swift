@@ -563,9 +563,13 @@ struct FlightMapView: UIViewRepresentable {
             let goal = GeoPoint(center.latitude, center.longitude)
             if firstFrame { cameraMotion.reset(to: goal, at: timestamp) }
             let next = cameraMotion.advance(toward: goal, at: timestamp, response: 0.3)
-            let current = camera.centerCoordinate
-            guard Geo.distanceKm(GeoPoint(current.latitude, current.longitude), next) > 0.00005 else { return }
-            let nextCamera = MKMapCamera(lookingAtCenter: .init(latitude: next.lat, longitude: next.lon),
+            // Accumulate subpixel motion at wide zooms without slowing the close-up follow.
+            let nextCenter = CLLocationCoordinate2D(latitude: next.lat, longitude: next.lon)
+            let from = map.convert(camera.centerCoordinate, toPointTo: map)
+            let to = map.convert(nextCenter, toPointTo: map)
+            let delta = hypot(to.x - from.x, to.y - from.y)
+            if delta.isFinite && delta < 0.2 { return }
+            let nextCamera = MKMapCamera(lookingAtCenter: nextCenter,
                                          fromDistance: camera.centerCoordinateDistance,
                                          pitch: camera.pitch, heading: camera.heading)
             automaticCameraChange = true
@@ -654,6 +658,9 @@ struct FlightMapView: UIViewRepresentable {
             guard !automaticCameraChange else { return }
             let byUser = userIsMoving
             userIsMoving = false
+            // MapKit may deliver a follow update after setCamera returns. The normal
+            // sync and timer already refresh the provider, route and saved viewport.
+            if parent.follow && !byUser && !animated { return }
             if byUser { followResumesAt = CACurrentMediaTime() + 4 }
             saveViewport()
             applyProvider(mapView)

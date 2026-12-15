@@ -62,11 +62,16 @@ final class StratoUITests: XCTestCase {
 
     private func openTab(_ title: String) {
         let button = app.tabBars.buttons[title].firstMatch
-        if button.waitForExistence(timeout: 10) {
-            button.tap()
-        } else {
-            app.buttons[title].firstMatch.tap()
-        }
+        let tab = button.waitForExistence(timeout: 10) ? button : app.buttons[title].firstMatch
+        waitForState("tab not ready: \(title)") { tab.exists && tab.isHittable }
+        tab.tap()
+    }
+
+    private func openPassportAfterArrival() {
+        tap("arrival-done")
+        waitForState("arrival sheet did not close") { !self.element("arrival-done").exists }
+        openTab("护照")
+        XCTAssertTrue(exists("passport-range-all", timeout: 10), "passport did not open")
     }
 
     private func element(_ id: String) -> XCUIElement {
@@ -113,6 +118,29 @@ final class StratoUITests: XCTestCase {
         XCTAssertTrue(search.waitForExistence(timeout: 10), "airport search did not open", file: file, line: line)
         search.tap()
         search.typeText(code)
+    }
+
+    /// Wait for the app to acknowledge each tap before sampling either clock.
+    private func checkPauseAndResume(pausedShot: String? = nil) {
+        let pause = visible("pause-button")
+        let focused = element("focused-time")
+        XCTAssertTrue(focused.waitForExistence(timeout: 5))
+        let runningTime = focused.label
+        waitForState("focus clock did not advance") { focused.label != runningTime }
+        pause.tap()
+        waitForState("pause control did not switch to resume") { pause.label.contains("继续") }
+        let pausedTime = focused.label
+        let landingTime = element("countdown").label
+        let changed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in focused.label != pausedTime }, object: nil)
+        changed.isInverted = true
+        XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 3), .completed,
+                       "focus clock kept running while paused")
+        XCTAssertEqual(pausedTime, focused.label)
+        XCTAssertNotEqual(landingTime, element("countdown").label, "landing countdown stopped with the focus clock")
+        if let pausedShot { shot(pausedShot) }
+        pause.tap()
+        waitForState("resume control did not switch back to pause") { pause.label.contains("暂停") }
+        waitForState("focus clock did not resume") { focused.label != pausedTime }
     }
 
     /// A timed search reaches flights outside the radar, with no panning or destination filter.
@@ -186,24 +214,8 @@ final class StratoUITests: XCTestCase {
         XCUIDevice.shared.orientation = .landscapeLeft
         XCTAssertGreaterThan(app.frame.height, app.frame.width, "the cabin must stay in portrait")
         XCTAssertTrue(element("cabin-window-view").exists)
-        let pause = visible("pause-button")
         XCTAssertTrue(element("show-pass").isHittable, "pass control unavailable after rotation")
-        let focused = element("focused-time")
-        let runningTime = focused.label
-        waitForState("focus clock did not advance after rotation") { focused.label != runningTime }
-
-        pause.tap()
-        waitForState("pause control did not switch to resume") { pause.label.contains("继续") }
-        let pausedTime = focused.label
-        let landingTime = element("countdown").label
-        let mustStayPaused = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in focused.label != pausedTime }, object: nil)
-        mustStayPaused.isInverted = true
-        XCTAssertEqual(XCTWaiter.wait(for: [mustStayPaused], timeout: 3), .completed,
-                       "focus clock kept running while paused after rotation")
-        XCTAssertNotEqual(landingTime, element("countdown").label, "landing countdown stopped with the focus clock")
-        pause.tap()
-        waitForState("resume control did not switch back to pause") { pause.label.contains("暂停") }
-        waitForState("focus clock did not resume after rotation") { focused.label != pausedTime }
+        checkPauseAndResume()
         XCTAssertGreaterThan(app.frame.height, app.frame.width)
         shot("53-window-portrait-locked")
 
@@ -412,17 +424,7 @@ final class StratoUITests: XCTestCase {
         XCTAssertNotEqual(before, countdown.label, "countdown is not running")
 
         // Pausing stops the focus clock (the aircraft, and so the landing countdown, carries on).
-        let focused = app.staticTexts["focused-time"].firstMatch
-        XCTAssertTrue(focused.waitForExistence(timeout: 5))
-        tap("pause-button")
-        sleep(1)
-        let paused = focused.label
-        sleep(3)
-        XCTAssertEqual(paused, focused.label, "focus time kept running while paused")
-        shot("06-paused")
-        tap("pause-button")
-        sleep(3)
-        XCTAssertNotEqual(paused, focused.label, "focus time did not resume")
+        checkPauseAndResume(pausedShot: "06-paused")
 
         // Boarding pass overlay.
         tap("show-pass")
@@ -447,11 +449,7 @@ final class StratoUITests: XCTestCase {
         XCTAssertTrue(exists("arrival-done", timeout: 20), "summary did not appear")
         sleep(2)
         shot("08-left-early")
-        tap("arrival-done")
-
-        // Logbook.
-        sleep(1)
-        openTab("护照")
+        openPassportAfterArrival()
         sleep(4)
         shot("09-logbook")
         let first = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'record-'")).firstMatch
@@ -507,9 +505,7 @@ final class StratoUITests: XCTestCase {
         sleep(2)
         shot("21-landed")
         XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS '已落地'")).firstMatch.exists, "landing was not reported")
-        tap("arrival-done")
-
-        openTab("护照")
+        openPassportAfterArrival()
         XCTAssertTrue(exists("record-MU2315", timeout: 10), "landed flight is not in the logbook")
     }
 
