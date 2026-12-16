@@ -22,7 +22,7 @@ final class SatelliteTileOverlay: MKTileOverlay {
     let provider: MapProvider
     let zone: Zone
     let imageryOnly: Bool
-    private let onImageryResult: (@Sendable (Bool) -> Void)?
+    private let onImageryResult: (@Sendable (MKMapRect?) -> Void)?
 
     private static let session: URLSession = {
         let config = URLSessionConfiguration.default
@@ -72,7 +72,7 @@ final class SatelliteTileOverlay: MKTileOverlay {
     private static let imageryHealth = Health()
 
     init(provider: MapProvider, zone: Zone, imageryOnly: Bool = false,
-         onImageryResult: (@Sendable (Bool) -> Void)? = nil) {
+         onImageryResult: (@Sendable (MKMapRect?) -> Void)? = nil) {
         self.provider = provider
         self.zone = zone
         self.imageryOnly = imageryOnly
@@ -126,7 +126,11 @@ final class SatelliteTileOverlay: MKTileOverlay {
         let report = onImageryResult
         Self.attempt(sources, path, imageryOnly: imageryOnly, health: health) { data, error in
             result(data, error)
-            report?(data != nil)
+            if let report {
+                let side = MKMapSize.world.width / pow(2, Double(path.z))
+                let rect = MKMapRect(x: Double(path.x) * side, y: Double(path.y) * side, width: side, height: side)
+                report(data != nil ? rect : nil)
+            }
         }
     }
 

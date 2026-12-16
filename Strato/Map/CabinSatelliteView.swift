@@ -42,6 +42,8 @@ struct CabinSatelliteView: UIViewRepresentable {
         private var generation = 0
         private var consecutiveFailures = 0
         private var loadingSince: CFTimeInterval?
+        private var coverage: [MKMapRect] = []
+        private var coveredSince: CFTimeInterval?
         private var motion = FlightDisplayMotion()
         private var lastFrame: CFTimeInterval?
         private var bearing = 0.0
@@ -77,6 +79,9 @@ struct CabinSatelliteView: UIViewRepresentable {
                 return
             }
             let time = link.timestamp
+            if source.status != .ready, !coverage.isEmpty {
+                checkCoverage(map, time: time)
+            }
             if let loadingSince, time - loadingSince > 18, source.status == .loading {
                 source.status = .unavailable
             }
@@ -126,6 +131,29 @@ struct CabinSatelliteView: UIViewRepresentable {
             lastCamera = camera
         }
 
+        /// A single decoded tile can cover just one corner. Check the moving window,
+        /// then allow MapKit to present those tiles before removing the loading layer.
+        private func checkCoverage(_ map: MKMapView, time: CFTimeInterval) {
+            for x in [0.18, 0.5, 0.82] as [CGFloat] {
+                for y in [0.12, 0.5, 0.88] as [CGFloat] {
+                    let sample = CGPoint(x: x * map.bounds.width, y: y * map.bounds.height)
+                    let point = MKMapPoint(map.convert(sample, toCoordinateFrom: map))
+                    guard coverage.contains(where: { $0.contains(point) }) else {
+                        coveredSince = nil
+                        return
+                    }
+                }
+            }
+            if let coveredSince {
+                if time - coveredSince > 0.4 {
+                    source.status = .ready
+                    coverage.removeAll()
+                }
+            } else {
+                coveredSince = time
+            }
+        }
+
         private func imagery(on map: MKMapView, at point: GeoPoint) -> SatelliteTileOverlay {
             let zone: SatelliteTileOverlay.Zone = ChinaRegion.contains(point) ? .china : .world
             let provider: MapProvider = source.provider.usesTiles ? source.provider : .auto
@@ -133,17 +161,24 @@ struct CabinSatelliteView: UIViewRepresentable {
             generation += 1
             let token = generation
             consecutiveFailures = 0
+            coverage.removeAll()
+            coveredSince = nil
             loadingSince = CACurrentMediaTime()
             source.status = .loading
             if let tiles { map.removeOverlay(tiles) }
-            let layer = SatelliteTileOverlay(provider: provider, zone: zone, imageryOnly: true) { [weak self] success in
+            let layer = SatelliteTileOverlay(provider: provider, zone: zone, imageryOnly: true) { [weak self] rect in
                 Task { @MainActor [weak self] in
                     guard let self, self.generation == token else { return }
-                    self.consecutiveFailures = success ? 0 : self.consecutiveFailures + 1
-                    if success {
-                        if self.source.status != .ready { self.source.status = .ready }
-                    } else if self.consecutiveFailures >= 4 {
-                        self.source.status = .unavailable
+                    if let rect {
+                        self.consecutiveFailures = 0
+                        guard self.source.status != .ready else { return }
+                        self.coverage.append(rect)
+                        if self.coverage.count > 128 { self.coverage.removeFirst() }
+                    } else {
+                        self.consecutiveFailures += 1
+                        if self.consecutiveFailures == 4 && self.source.status != .ready {
+                            self.source.status = .unavailable
+                        }
                     }
                 }
             }

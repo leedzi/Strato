@@ -549,6 +549,28 @@ final class StratoUITests: XCTestCase {
         XCTAssertTrue(exists("open-finder", timeout: 20), "did not return to the radar")
     }
 
+    func testInlandSatelliteWindow() {
+        launch(speed: 1)
+        tap("open-finder", timeout: 40)
+        app.buttons["自选航线"].firstMatch.tap()
+        visible("custom-origin").tap()
+        searchAirport("PEK")
+        tap("airport-PEK")
+        waitForState("origin not updated") { self.element("custom-origin").label.contains("PEK") }
+        visible("custom-destination").tap()
+        searchAirport("PVG")
+        tap("airport-PVG")
+        waitForState("destination not updated") { self.element("custom-destination").label.contains("PVG") }
+        visible("make-custom").tap()
+        tap("start-focus")
+        tap("flight-view-window")
+        XCTAssertTrue(exists("cabin-window-view"))
+        waitForState("inland satellite imagery did not cover the window", timeout: 35) {
+            self.element("cabin-window-view").value as? String == "卫星地景"
+        }
+        shot("34-inland-window")
+    }
+
     /// The custom-route (simulated) path.
     func testCustomRoute() {
         launch(speed: 6)
@@ -567,8 +589,8 @@ final class StratoUITests: XCTestCase {
         shot("32-custom-in-flight")
         tap("flight-view-window")
         XCTAssertTrue(exists("cabin-window-view"))
-        waitForState("custom flight has neither imagery nor a retry button", timeout: 35) {
-            self.element("cabin-window-view").value as? String == "卫星地景" || self.element("cabin-retry").isHittable
+        waitForState("ocean imagery did not cover the window", timeout: 35) {
+            self.element("cabin-window-view").value as? String == "卫星地景"
         }
         shot("33-custom-window")
         tap("end-button")
