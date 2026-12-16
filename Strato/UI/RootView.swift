@@ -65,7 +65,6 @@ struct RootView: View {
 
 struct ArrivalSheet: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
     var record: FocusRecord
     @State private var stamped = false
 
@@ -112,19 +111,24 @@ struct ArrivalSheet: View {
                 }
 
                 tierProgress
-
-                Button {
-                    dismiss()
-                } label: {
-                    Text("收进护照")
-                        .font(.headline)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
-                }
-                .buttonStyle(.glassProminent)
-                .accessibilityIdentifier("arrival-done")
             }
             .padding(20)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            Button {
+                model.arrival = nil
+            } label: {
+                Text("收进护照")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.glassProminent)
+            .accessibilityIdentifier("arrival-done")
+            .padding(.horizontal, 20)
+            .padding(.vertical, 8)
+            .background(.ultraThinMaterial)
         }
         .background(Palette.backdrop.ignoresSafeArea())
         .onAppear {

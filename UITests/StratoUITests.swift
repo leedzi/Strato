@@ -68,7 +68,9 @@ final class StratoUITests: XCTestCase {
     }
 
     private func openPassportAfterArrival() {
-        tap("arrival-done")
+        let done = app.buttons["arrival-done"].firstMatch
+        waitForState("arrival button is not ready") { done.exists && done.isHittable && done.isEnabled }
+        done.tap()
         waitForState("arrival sheet did not close") { !self.element("arrival-done").exists }
         openTab("护照")
         XCTAssertTrue(exists("passport-range-all", timeout: 10), "passport did not open")
